@@ -1,13 +1,50 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use baton_app::{commands::*, *};
+use baton_app::{commands::*, dto::AppError, *};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use tauri::Manager;
+#[derive(Default)]
+struct Exit {
+    started: AtomicBool,
+    allowed: AtomicBool,
+}
+fn finish(app: &tauri::AppHandle, restart: bool) {
+    if app.state::<Exit>().started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let service = app.state::<Managed>().service.clone();
+    let handle = app.clone();
+    #[cfg(windows)]
+    let ipc = app.state::<Arc<baton_ipc::LocalServer>>().inner().clone();
+    tauri::async_runtime::spawn(async move {
+        #[cfg(windows)]
+        tokio::join!(ipc.shutdown(), service.shutdown());
+        #[cfg(not(windows))]
+        service.shutdown().await;
+        handle
+            .state::<Exit>()
+            .allowed
+            .store(true, Ordering::Release);
+        if restart {
+            // Tauri cannot delay a restart request, so the endpoint lock must
+            // already be released or the new process fails to start.
+            handle.request_restart();
+        } else {
+            handle.exit(0);
+        }
+    });
+}
+#[tauri::command]
+fn restart_app(window: tauri::WebviewWindow) -> Result<(), AppError> {
+    if window.label() != "main" {
+        return Err(AppError::new("wrong_window"));
+    }
+    finish(window.app_handle(), true);
+    Ok(())
+}
 fn main() {
-    let exiting = Arc::new(AtomicBool::new(false));
-    let allow_exit = Arc::new(AtomicBool::new(false));
     let app = tauri::Builder::default()
         .setup(|app| {
             let pipe = Arc::new(Pipe(Mutex::new(None)));
@@ -21,6 +58,7 @@ fn main() {
                     .map_err(|_| "ipc_start_failed")?;
                 app.manage(Arc::new(server));
             }
+            app.manage(Exit::default());
             app.manage(Managed { service, pipe });
             tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                 .on_navigation(|url| {
@@ -55,7 +93,8 @@ fn main() {
             ack_output,
             terminal_reply,
             resize_terminal,
-            frontend_pong
+            frontend_pong,
+            restart_app
         ])
         .build(tauri::generate_context!())
         .expect("Baton startup failed");
@@ -69,7 +108,7 @@ fn main() {
                 true
             }
             tauri::RunEvent::ExitRequested { api, .. } => {
-                if allow_exit.load(Ordering::Acquire) {
+                if app.state::<Exit>().allowed.load(Ordering::Acquire) {
                     return;
                 }
                 api.prevent_exit();
@@ -77,20 +116,8 @@ fn main() {
             }
             _ => false,
         };
-        if request && !exiting.swap(true, Ordering::AcqRel) {
-            let service = app.state::<Managed>().service.clone();
-            let handle = app.clone();
-            let allow = allow_exit.clone();
-            #[cfg(windows)]
-            let ipc = app.state::<Arc<baton_ipc::LocalServer>>().inner().clone();
-            tauri::async_runtime::spawn(async move {
-                #[cfg(windows)]
-                tokio::join!(ipc.shutdown(), service.shutdown());
-                #[cfg(not(windows))]
-                service.shutdown().await;
-                allow.store(true, Ordering::Release);
-                handle.exit(0);
-            });
+        if request {
+            finish(app, false);
         }
     });
 }

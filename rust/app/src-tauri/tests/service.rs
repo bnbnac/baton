@@ -148,7 +148,8 @@ fn product_commands_have_no_agent_execution_or_file_access_entry() {
             "ack_output",
             "terminal_reply",
             "resize_terminal",
-            "frontend_pong"
+            "frontend_pong",
+            "restart_app"
         ]
     );
 }
