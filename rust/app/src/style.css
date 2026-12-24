@@ -8,3 +8,6 @@
  .intervention { margin-top:12px; padding:12px; border-left:3px solid #d7ac53; background:#242a35; overflow-wrap:anywhere; }
  .intervention button { margin:8px 8px 0 0; }
  .intervention small { display:block; margin-top:6px; }
+ .fatal { margin:16px 28px; padding:16px; border:1px solid #efae99; border-radius:8px; background:#2b1f1b; }
+ .fatal p { margin:8px 0 12px; }
+ .fatal[hidden] { display:none; }

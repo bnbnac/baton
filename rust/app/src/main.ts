@@ -5,17 +5,26 @@ import {command,subscribe,type Session,type Prompt} from './bridge.js';
 import {AuthState} from './auth-state.js';
 import {Ownership} from './sessions/ownership.js';
 import {OwnershipView} from './connections/view.js';
+import {installReloadGuard} from './reload-guard.js';
+import {needsRestart} from './fatal.js';
+installReloadGuard(window);
 const root=document.querySelector<HTMLDivElement>('#app')!;
 function element<K extends keyof HTMLElementTagNameMap>(tag:K,text='',className=''){const el=document.createElement(tag);el.textContent=text;el.className=className;return el;}
 const header=element('header');header.append(element('strong','Baton'),element('span','내가 연결하고, 내가 제어하는 셸','muted'));
-const layout=element('main'),sidebar=element('aside'),list=element('nav'),workspace=element('section','','workspace'),title=element('h1','SSH 셸'),subtitle=element('p','서버를 연결하면 이곳에서 터미널을 사용할 수 있습니다.','muted'),auth=element('section','','auth'),terminal=element('div','','terminal-workspace'),error=element('p','','error');
+const layout=element('main'),sidebar=element('aside'),list=element('nav'),workspace=element('section','','workspace'),title=element('h1','SSH 셸'),subtitle=element('p','서버를 연결하면 이곳에서 터미널을 사용할 수 있습니다.','muted'),auth=element('section','','auth'),terminal=element('div','','terminal-workspace'),error=element('p','','error'),fatal=element('section','','fatal');fatal.setAttribute('role','alert');fatal.hidden=true;
 const form=element('form','','connection');form.append(element('h2','새 연결'));
 function field(parent:HTMLElement,label:string,type='text',value=''){const wrapper=element('label',label);const input=element('input');input.type=type;input.value=value;input.autocomplete='off';wrapper.append(input);parent.append(wrapper);return input;}
 const label=field(form,'이름'),host=field(form,'서버 주소'),port=field(form,'포트','number','22'),username=field(form,'사용자 이름');host.required=true;username.required=true;port.min='1';port.max='65535';
 const method=element('select');for(const [value,text] of [['password','비밀번호'],['key','개인 키'],['interactive','추가 인증']]){const option=element('option',text);option.value=value;method.append(option);}form.append(method);const connect=element('button','연결');form.append(connect);
-sidebar.append(element('h2','셸'),list,form);workspace.append(title,subtitle,auth,terminal,error);layout.append(sidebar,workspace);root.append(header,layout);
+sidebar.append(element('h2','셸'),list,form);workspace.append(title,subtitle,auth,terminal,error);layout.append(sidebar,workspace);root.append(header,fatal,layout);
 let sessions:Session[]=[],selected:string|null=null,shownAuth='';const prompts=new Map<string,Prompt>();const secrets=new AuthState();
-function showError(e:unknown){error.textContent=typeof e==='object'&&e!==null&&'code' in e?String(e.code):'요청을 처리하지 못했습니다.';}
+function showRestart(){
+  if(!fatal.hidden)return;
+  const restart=element('button','Baton 다시 시작'),message=element('p','화면과의 연결이 끊겨 열려 있던 셸이 모두 종료되었습니다. 다시 시작해야 새로 연결할 수 있습니다.');
+  restart.onclick=()=>{restart.disabled=true;void command('restart_app',{}).catch(()=>{restart.disabled=false;message.textContent='다시 시작하지 못했습니다. 창을 닫고 Baton을 직접 실행하세요.';});};
+  fatal.append(element('strong','Baton을 다시 시작해야 합니다'),message,restart);fatal.hidden=false;connect.disabled=true;
+}
+function showError(e:unknown){if(needsRestart(e)){error.textContent='';showRestart();return;}error.textContent=typeof e==='object'&&e!==null&&'code' in e?String(e.code):'요청을 처리하지 못했습니다.';}
 const views=new SessionViews(terminal,showError);
 const ownershipPanel=element('section','','ownership');workspace.insertBefore(ownershipPanel,auth);
 const ownership=new Ownership(),ownershipView=new OwnershipView(ownershipPanel,ownership,command,render,showError);
@@ -26,7 +35,7 @@ function render(){
   const listKey=JSON.stringify([selected,sessions.map(s=>[s.id,s.label||s.host,s.state])]);
   if(listKey!==renderedListKey){
     renderedListKey=listKey;list.replaceChildren();
-    for(const s of sessions){const button=element('button','','session'+(selected===s.id?' active':''));button.append(element('strong',s.label||s.host),element('small',states[s.state]??s.state));button.onclick=()=>{selected=s.id;render();};list.append(button);}
+    for(const s of sessions){const button=element('button','','session'+(selected===s.id?' active':''));button.append(element('strong',s.label||s.host),element('small',states[s.state]??s.state));button.onclick=()=>{selected=s.id;views.requestFocus(s.id);render();};list.append(button);}
   }
   const s=sessions.find(s=>s.id===selected);title.textContent=s?(s.label||s.host):'SSH 셸';subtitle.textContent=s?`${s.username}@${s.host}:${s.port} · ${states[s.state]??s.state}`:'서버를 연결하면 이곳에서 터미널을 사용할 수 있습니다.';views.update(sessions,selected);ownershipView.render(s);renderAuth(s);if(s?.error)error.textContent=s.error;
 }
@@ -42,5 +51,5 @@ function renderAuth(session:Session|undefined){const p=session&&session.state!==
   }catch(e){inputs.forEach(i=>i.value='');if(file)file.value='';secrets.clear();submit.disabled=false;showError(e);}};
   if(p.kind==='host'){const reject=element('button','거부','secondary');reject.type='button';reject.onclick=()=>{inputs.forEach(i=>i.value='');prompts.delete(p.session);void command('answer_auth',{session:p.session,attempt:p.attempt,challenge:p.challenge,answer:{kind:'host',accept:false}}).catch(showError);};panel.append(reject);}auth.append(panel);
 }
-form.onsubmit=async event=>{event.preventDefault();connect.disabled=true;error.textContent='';try {const s=await command<Session>('connect_session',{label:label.value,host:host.value,port:Number(port.value),username:username.value,method:method.value});selected=s.id;render();}catch(e){showError(e);}finally{connect.disabled=false;}};
+form.onsubmit=async event=>{event.preventDefault();connect.disabled=true;error.textContent='';try {const s=await command<Session>('connect_session',{label:label.value,host:host.value,port:Number(port.value),username:username.value,method:method.value});selected=s.id;render();}catch(e){showError(e);}finally{connect.disabled=!fatal.hidden;}};
 void subscribe(event=>{if(event.type==='sessions'){sessions=event.sessions;for(const s of sessions)if(s.state==='closed')prompts.delete(s.id);if(!sessions.some(s=>s.id===selected))selected=sessions[0]?.id??null;render();}else if(event.type==='auth'){prompts.set(event.prompt.session,event.prompt);render();}else if(event.type==='connections'){ownership.updateConnections(event.connections);render();}}).catch(showError);

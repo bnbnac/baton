@@ -28,5 +28,6 @@ export class TerminalView {
   applySnapshot(snapshot:Snapshot){this.input.applySnapshot(snapshot);this.term.options.disableStdin=snapshot.state!=='user_owned';if(snapshot.state==='closed')this.geometry.dispose();}
   write(frame:Frame){return this.output.write(frame);}
   setVisible(visible:boolean){this.host.hidden=!visible;this.geometry.setVisible(visible);}
+  focus(){this.term.focus();}
   dispose(){this.geometry.dispose();this.removeListeners();this.input.dispose();this.output.dispose();this.term.dispose();}
 }
