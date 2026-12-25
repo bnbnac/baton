@@ -12,3 +12,9 @@ pub const WAIT_MS: u32 = 10000;
 pub const WAIT_READS: usize = 8;
 pub const REQUESTS: usize = 16;
 pub const TRANSITION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Kept output at which reading from the remote pauses.
+pub const UI_PAUSE: usize = 64 * 1024;
+/// A paused shell closes when the screen finishes nothing for this long.
+pub const UI_STALL: std::time::Duration = std::time::Duration::from_secs(10);
+/// Output produced before a pause can still be on its way this long after reading resumes.
+pub const BACKLOG_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);

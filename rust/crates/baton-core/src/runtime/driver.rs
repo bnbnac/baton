@@ -106,7 +106,7 @@ pub(super) fn run(
             let (snapshot, reason, transition) = {
                 let r = lock(&shared.registry);
                 let s = r.session(link.id).unwrap();
-                (s.snapshot(), s.close_reason(), s.io_deadline())
+                (s.snapshot(), s.close_reason(), s.next_deadline())
             };
             if snapshot.state == State::Closed {
                 commands.close();

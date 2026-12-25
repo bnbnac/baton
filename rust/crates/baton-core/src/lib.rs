@@ -1,4 +1,5 @@
 //! SDK-independent session policy and bounded execution.
+mod backlog;
 mod geometry;
 mod input;
 mod intervention;

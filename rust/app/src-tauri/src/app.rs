@@ -293,6 +293,7 @@ impl AppService {
             epoch: SafeInt::new(0).unwrap(),
             error: None,
             has_terminal: false,
+            close_reason: None,
             assigned_connection: None,
             intervention: None,
         };
@@ -415,6 +416,12 @@ impl AppService {
                     info.state = state_name(snapshot.state);
                     info.epoch = snapshot.epoch;
                     info.assigned_connection = snapshot.assigned.map(|id| Id(id.as_u128()));
+                    if snapshot.state == State::Closed
+                        && self.runtime.close_reason(SessionId::from_u128(info.id.0))
+                            == Some(CloseReason::OutputOverload)
+                    {
+                        info.close_reason = Some("output_overload".into());
+                    }
                     info.intervention =
                         crate::agent_bridge::intervention(snapshot.intervention.clone());
                 }

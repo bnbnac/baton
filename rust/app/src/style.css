@@ -16,3 +16,5 @@
  .agent-log input { width:auto; }
  .log-state { margin:6px 0 0; font-size:13px; color:#d7ac53; }
  .log-state:empty { display:none; }
+.close-notice { margin:6px 0 0; font-size:13px; color:#e98b8b; }
+.close-notice:empty { display:none; }

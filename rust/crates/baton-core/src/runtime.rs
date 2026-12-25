@@ -58,6 +58,8 @@ struct Link {
     incoming: mpsc::Sender<Receive>,
     changed: watch::Sender<Snapshot>,
     wake: Notify,
+    // Wakes the one reader that waits for the screen to catch up.
+    drained: Notify,
     close_deadline: Mutex<Option<Instant>>,
     task: Mutex<Option<JoinHandle<()>>>,
     finished: AtomicBool,
@@ -67,6 +69,7 @@ impl Link {
     fn publish(&self, s: &Session) {
         self.changed.send_replace(s.snapshot());
         self.wake.notify_one();
+        self.drained.notify_one();
     }
 }
 struct Submit {
@@ -171,6 +174,7 @@ impl Runtime {
             incoming,
             changed,
             wake: Notify::new(),
+            drained: Notify::new(),
             close_deadline: Mutex::new(None),
             task: Mutex::new(None),
             finished: AtomicBool::new(false),
@@ -250,6 +254,9 @@ impl Drop for Runtime {
     }
 }
 impl SessionHandle {
+    pub(crate) fn wake_reader(&self) {
+        self.link.drained.notify_one();
+    }
     pub(crate) fn wake_driver(&self) {
         self.link.wake.notify_one();
     }
@@ -444,13 +451,29 @@ impl SessionHandle {
                 mpsc::error::TrySendError::Full(_) => CoreError::Busy,
                 mpsc::error::TrySendError::Closed(_) => CoreError::SessionClosed,
             })?;
-        rx.await.unwrap_or(Err(CoreError::SessionClosed))
+        rx.await.unwrap_or(Err(CoreError::SessionClosed))?;
+        // The bytes are admitted before waiting so that their owner is already settled.
+        loop {
+            let held = self.with_session(|s| {
+                if s.snapshot().state == State::Closed {
+                    Err(CoreError::SessionClosed)
+                } else {
+                    Ok(s.holds_reader())
+                }
+            })?;
+            if !held {
+                return Ok(());
+            }
+            self.link.drained.notified().await;
+        }
     }
     pub async fn next_ui_chunk(&self) -> Option<UiChunk> {
         self.with_session(|s| s.next_ui_chunk())
     }
     pub async fn ack_ui(&self, seq: SafeInt) -> Result<(), CoreError> {
-        self.with_session(|s| s.ack_ui(seq))
+        let result = self.with_session(|s| s.ack_ui(seq));
+        self.wake_reader();
+        result
     }
     pub async fn read(&self, call: ReadCall, wait_ms: u32) -> Result<ReadPage, CoreError> {
         let _request = self.request(Principal::Agent(call.connection))?;
