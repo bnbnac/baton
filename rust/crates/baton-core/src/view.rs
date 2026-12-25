@@ -132,6 +132,8 @@ impl SessionHandle {
         self.with_session(|s| s.next_ui_frame(binding))
     }
     pub async fn ack_ui_frame(&self, binding: ViewBinding, seq: SafeInt) -> Result<(), CoreError> {
-        self.with_session(|s| s.ack_ui_frame(binding, seq))
+        let result = self.with_session(|s| s.ack_ui_frame(binding, seq));
+        self.wake_reader();
+        result
     }
 }

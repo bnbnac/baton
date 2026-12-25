@@ -56,6 +56,9 @@ impl Runtime {
             link,
         })
     }
+    pub fn close_reason(&self, id: SessionId) -> Option<CloseReason> {
+        lock(&self.shared.registry).session(id).ok()?.close_reason()
+    }
     pub fn snapshots(&self) -> Vec<(SessionId, Snapshot)> {
         lock(&self.shared.registry)
             .sessions

@@ -19,5 +19,7 @@ pub use app::*;
 mod agent_bridge_tests;
 #[cfg(all(test, windows))]
 mod agent_log_app_tests;
+#[cfg(all(test, windows))]
+mod backlog_tests;
 #[cfg(feature = "desktop")]
 pub mod commands;

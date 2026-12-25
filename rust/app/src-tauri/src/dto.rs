@@ -45,6 +45,7 @@ pub struct SessionInfo {
     pub epoch: SafeInt,
     pub error: Option<String>,
     pub has_terminal: bool,
+    pub close_reason: Option<String>,
     pub assigned_connection: Option<Id>,
     pub intervention: Option<baton_ipc::Intervention>,
 }

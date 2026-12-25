@@ -408,6 +408,14 @@ impl Connector for CaptureConnector {
     }
 }
 struct Frames(tokio::sync::mpsc::UnboundedSender<FrameDto>);
+/// Queues output like the SSH reader does, which waits while the screen is behind.
+async fn admit(handle: &SessionHandle, bytes: Vec<u8>) {
+    let handle = handle.clone();
+    tokio::spawn(async move { handle.receive(bytes).await });
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+}
 #[tokio::test(start_paused = true)]
 async fn closed_output_ack_does_not_extend_the_single_drain_deadline() {
     let captured = Arc::new(Mutex::new(None));
@@ -420,7 +428,7 @@ async fn closed_output_ack_does_not_extend_the_single_drain_deadline() {
     let handle = captured.lock().unwrap().clone().unwrap();
     let binding = app.bind(id).await.unwrap();
     for _ in 0..3 {
-        handle.receive(vec![b'x'; 65536]).await.unwrap();
+        admit(&handle, vec![b'x'; 65536]).await;
     }
     handle.close(CloseReason::RemoteClosed).await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -480,8 +488,8 @@ async fn output_pump_drains_a_closed_shell_even_when_first_binding_is_late() {
         } else {
             Some(app.bind(id).await.unwrap())
         };
-        handle.receive(vec![b'x'; 65536]).await.unwrap();
-        handle.receive(b"FINAL_RESULT\r\n".to_vec()).await.unwrap();
+        admit(&handle, vec![b'x'; 65536]).await;
+        admit(&handle, b"FINAL_RESULT\r\n".to_vec()).await;
         handle.close(CloseReason::RemoteClosed).await;
         if late {
             binding = Some(app.bind(id).await.unwrap());
@@ -539,8 +547,8 @@ async fn output_pump_drains_existing_output_and_ack_wakes_the_final_blocked_byte
     connected(&app, id).await;
     let handle = captured.lock().unwrap().clone().unwrap();
     let binding = app.bind(id).await.unwrap();
-    handle.receive(vec![b'x'; 65536]).await.unwrap();
-    handle.receive(vec![b'y']).await.unwrap();
+    admit(&handle, vec![b'x'; 65536]).await;
+    admit(&handle, vec![b'y']).await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     app.start_output(binding, Arc::new(Frames(tx))).unwrap();
     let first = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())

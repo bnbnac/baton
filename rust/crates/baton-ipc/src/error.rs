@@ -109,6 +109,8 @@ impl From<CoreError> for WireError {
             C::StaleResize => W::StaleResize,
             C::InvalidGeometry => W::InvalidGeometry,
             C::InvalidReason => W::InvalidReason,
+            // Only the desktop hands shells off, so agents never see this one.
+            C::OutputBacklog => W::Busy,
         })
     }
 }

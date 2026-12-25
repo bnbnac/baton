@@ -226,7 +226,13 @@ impl Session {
         self.finish_transition();
         Ok(())
     }
-    pub(crate) fn io_deadline(&self) -> Option<Duration> {
+    pub(crate) fn next_deadline(&self) -> Option<Duration> {
+        [self.io_deadline(), self.stall_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+    fn io_deadline(&self) -> Option<Duration> {
         if let Some(deadline) = self.transition_deadline() {
             return Some(deadline);
         }

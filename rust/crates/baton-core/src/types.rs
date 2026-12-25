@@ -127,6 +127,7 @@ pub enum CoreError {
     StaleResize,
     InvalidGeometry,
     InvalidReason,
+    OutputBacklog,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InputCall {

@@ -24,7 +24,7 @@ for(const name of ['showOpenFilePicker','showSaveFilePicker','showDirectoryPicke
 document.addEventListener('click',event=>{if(event.target instanceof HTMLInputElement&&event.target.type==='file')sideEffects++;},true);
 function equal(a:unknown,b:unknown){if(JSON.stringify(a)!==JSON.stringify(b))throw Error(`expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);}
 async function rejected(p:Promise<unknown>){try{await p;}catch{return;}throw Error('expected_rejection');}
-async function until(check:()=>boolean|Promise<boolean>,label:string){const end=Date.now()+8000;while(!await check()){if(Date.now()>end)throw Error(label);await delay(10);}}
+async function until(check:()=>boolean|Promise<boolean>,label:string,limit=8000){const end=Date.now()+limit;while(!await check()){if(Date.now()>end)throw Error(label);await delay(10);}}
 const sessions=new Map<string,Session>();let active:TerminalView|undefined;let number=0;
 let refreshOwnership:(()=>void)|undefined;
 let openSshMode=false,openSshFingerprint:string|undefined;
@@ -108,14 +108,14 @@ async function scenario(name:string,port:number){
    if(name!=='input_paths')equal(errors.length,0);
  }finally{active=undefined;view.dispose();host.replaceChildren();await command('close_session',{id:info.id});await until(async()=>{try{await command('remove_closed_session',{id:info.id});return true;}catch{return false;}},'close_timeout');}
 }
-async function remoteExit(port:number,late:boolean){
+async function remoteExit(port:number,late:boolean,backlog:boolean){
  const username=`fixture-${++number}`,errors:unknown[]=[];
  const info=await command<Session>('connect_session',{host:'127.0.0.1',port,username,label:'remote-exit',method:'password'});
  await until(()=>sessions.get(info.id)?.state==='user_owned','connect_timeout');
  let view:TerminalView|undefined,views:SessionViews|undefined,chain=Promise.resolve(),rendered=0;
  const pending:Frame[]=[];
  const consume=(frame:Frame)=>{chain=chain.then(async()=>{
-   await until(()=>sessions.get(info.id)?.state==='closed','remote_not_closed');
+   if(!backlog)await until(()=>sessions.get(info.id)?.state==='closed','remote_not_closed');
    await view!.write(frame);rendered+=frame.bytes.length;
  }).catch(e=>{errors.push(e);});};
  if(!late){
@@ -123,8 +123,9 @@ async function remoteExit(port:number,late:boolean){
    view=new TerminalView(binding,host,terminalBridge(e=>errors.push(e)));active=view;
    view.applySnapshot(sessions.get(info.id)!);for(const frame of pending)consume(frame);
  }
- // More than one in-flight window, followed by a query that must not revive input.
- const payload='X'.repeat(65536)+'\r\nFINAL_RESULT\r\n\x1b[6n';
+ // Ends with a query that must not revive input. The exit itself is only read once
+ // the screen has caught up, so rendering may wait for it only below the pause limit.
+ const payload='X'.repeat(backlog?300000:60000)+'\r\nFINAL_RESULT\r\n\x1b[6n';
  await fixture({action:'remote-exit',user:username,bytes:bytes(payload)});
  await until(()=>sessions.get(info.id)?.state==='closed','remote_not_closed');
  equal(sessions.get(info.id)?.has_terminal,true);
@@ -153,7 +154,7 @@ async function overload(name:string,port:number){
  try{
    const payload=name==='queue_overload'?'X'.repeat(1048577):'\x1b[6n'.repeat(33);
    await fixture({action:'inject',user:username,bytes:bytes(payload)});
-   await until(()=>sessions.get(bad.id)?.state==='closed','overload_not_closed');
+   await until(()=>sessions.get(bad.id)?.state==='closed','overload_not_closed',name==='queue_overload'?15000:8000);
    if(delivered>65536)throw Error('inflight_budget_exceeded');
    await rejected(bridge.input({binding:badBinding,epoch:0,inputSeq:1,data:bytes('BLOCKED')}));
    await bridge.input({binding:goodBinding,epoch:0,inputSeq:1,data:bytes('SURVIVOR')});
@@ -281,8 +282,8 @@ async function run(){const outcomes:{name:string;passed:boolean;error?:string}[]
    await fixture({action:'inject',user:username,bytes:bytes('X'.repeat(65537))});return;
  }
  openSshMode=suite==='openssh';openSshFingerprint=fingerprint;
- const names=single?[single]:suite==='openssh'?['interactive-openssh']:suite==='geometry'?['geometry']:suite==='all'?[...Object.keys(cases),'queue_overload','query_overload','remote_exit','remote_exit_late_view','geometry']:[...Object.keys(cases),'queue_overload','query_overload','remote_exit','remote_exit_late_view'];
- for(const name of names){host.hidden=false;await fixture({action:'progress',name});try{if(name.startsWith('phase3-'))await phase3(name,[port,second],host,sessions,fixture,refresh=>{refreshOwnership=refresh;});else if(name==='ownership-ui')await ownershipUi(port);else if(name==='interactive-openssh')await interactiveOpenSsh(Number(openssh),Number(otherOpenSsh));else if(name==='geometry')await geometry(port,second);else if(name.startsWith('remote_exit'))await remoteExit(port,name==='remote_exit_late_view');else if(name.endsWith('_overload'))await overload(name,port);else await scenario(name,port);outcomes.push({name,passed:true});}catch(e){outcomes.push({name,passed:false,error:JSON.stringify(e instanceof Error?e.message:e)});}}
+ const names=single?[single]:suite==='openssh'?['interactive-openssh']:suite==='geometry'?['geometry']:suite==='all'?[...Object.keys(cases),'queue_overload','query_overload','remote_exit','remote_exit_late_view','remote_exit_backlog','geometry']:[...Object.keys(cases),'queue_overload','query_overload','remote_exit','remote_exit_late_view','remote_exit_backlog'];
+ for(const name of names){host.hidden=false;await fixture({action:'progress',name});try{if(name.startsWith('phase3-'))await phase3(name,[port,second],host,sessions,fixture,refresh=>{refreshOwnership=refresh;});else if(name==='ownership-ui')await ownershipUi(port);else if(name==='interactive-openssh')await interactiveOpenSsh(Number(openssh),Number(otherOpenSsh));else if(name==='geometry')await geometry(port,second);else if(name.startsWith('remote_exit'))await remoteExit(port,name==='remote_exit_late_view',name==='remote_exit_backlog');else if(name.endsWith('_overload'))await overload(name,port);else await scenario(name,port);outcomes.push({name,passed:true});}catch(e){outcomes.push({name,passed:false,error:JSON.stringify(e instanceof Error?e.message:e)});}}
  if(hold==='before-cleanup'){await fixture({action:'barrier',stage:hold});return;}
  await invoke('finish',{outcomes});
 }

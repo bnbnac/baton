@@ -29,6 +29,9 @@ pub struct Session {
     recorder: Option<Box<dyn SessionRecorder>>,
     // Set while an agent segment is open. `assigned` can be cleared before the segment ends.
     recording: Option<ConnectionId>,
+    backlog: crate::backlog::Backlog,
+    // Output from before the handoff is still arriving, so the agent must not see it.
+    withheld: bool,
 }
 impl Session {
     pub(crate) fn transition_deadline(&self) -> Option<Duration> {
@@ -44,7 +47,7 @@ impl Session {
         ReceiveScope {
             epoch: self.epoch,
             control_allowed: matches!(self.state, State::UserOwned | State::AgentOwned),
-            public_allowed: self.state == State::AgentOwned,
+            public_allowed: self.state == State::AgentOwned && !self.withheld,
             received_at: self.clock,
         }
     }
@@ -86,6 +89,7 @@ impl Session {
             });
             return Err(error);
         }
+        self.backlog.received(self.ui.bytes(), self.clock);
         if self.state == State::AgentOwned && scope.public_allowed && scope.epoch == self.epoch {
             if let Err(error) = self
                 .public
@@ -113,7 +117,19 @@ impl Session {
         self.ui.next()
     }
     pub fn ack_ui(&mut self, seq: SafeInt) -> Result<(), CoreError> {
-        self.ui.ack(seq)
+        self.ui.ack(seq)?;
+        self.backlog.acked(self.ui.bytes(), self.clock);
+        Ok(())
+    }
+    /// Reading goes on up to the hard limit while a write is under way: the SSH
+    /// loop that sends the input also hands over output and stops when it is not taken.
+    pub(crate) fn holds_reader(&self) -> bool {
+        let writing = (self.inputs.active() || self.controls.active())
+            && self.ui.bytes() + limits::UI_CHUNK <= limits::UI_BYTES;
+        self.backlog.paused() && !writing
+    }
+    pub(crate) fn stall_deadline(&self) -> Option<Duration> {
+        self.backlog.stall_deadline()
     }
     pub fn submit(&mut self, call: InputCall) -> Result<InputResult, CoreError> {
         self.authorize(call.principal, call.epoch)?;
@@ -204,6 +220,8 @@ impl Session {
             intervention: None,
             recorder: None,
             recording: None,
+            backlog: crate::backlog::Backlog::default(),
+            withheld: false,
         }
     }
     pub(crate) fn record_with(&mut self, recorder: Box<dyn SessionRecorder>) {
@@ -256,6 +274,9 @@ impl Session {
         now: Duration,
     ) -> Result<(), CoreError> {
         self.require_transition(State::UserOwned)?;
+        if self.backlog.pending(self.clock.max(now)) {
+            return Err(CoreError::OutputBacklog);
+        }
         self.advance_epoch()?;
         self.state = State::Transferring;
         self.assigned = Some(to);
@@ -295,6 +316,7 @@ impl Session {
         match self.state {
             State::Transferring => {
                 self.state = State::AgentOwned;
+                self.withheld = self.backlog.pending(self.clock);
                 self.stream = self.pending_stream.take();
                 self.public = Some(PublicOutput::new(limits::PUBLIC_UNITS).unwrap());
                 self.recording = self.assigned;
@@ -336,6 +358,10 @@ impl Session {
         if self.deadline.is_some_and(|end| now >= end) {
             self.close(CloseReason::TransitionTimeout);
         }
+        if self.stall_deadline().is_some_and(|end| now >= end) {
+            self.close(CloseReason::OutputOverload);
+        }
+        self.withheld &= self.backlog.pending(self.clock);
     }
     pub fn close(&mut self, reason: CloseReason) {
         if self.state == State::Closed {
@@ -355,6 +381,7 @@ impl Session {
         }
         self.queries.invalidate();
         self.controls.clear();
+        self.backlog.clear();
     }
     pub fn status_for(&self, connection: ConnectionId) -> Result<Snapshot, CoreError> {
         if self.assigned != Some(connection) {
