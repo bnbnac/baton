@@ -104,6 +104,15 @@ pub enum UiEvent {
     Auth {
         prompt: AuthPromptDto,
     },
+    AgentLog {
+        enabled: bool,
+        failed: Vec<Id>,
+    },
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLogRequest {
+    pub enabled: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct AuthPromptDto {

@@ -26,6 +26,9 @@ pub struct Session {
     pub(crate) queries: crate::queries::Queries,
     pub(crate) clock: Duration,
     pub(crate) intervention: Option<Intervention>,
+    recorder: Option<Box<dyn SessionRecorder>>,
+    // Set while an agent segment is open. `assigned` can be cleared before the segment ends.
+    recording: Option<ConnectionId>,
 }
 impl Session {
     pub(crate) fn transition_deadline(&self) -> Option<Duration> {
@@ -52,6 +55,13 @@ impl Session {
     ) -> Result<(), CoreError> {
         if self.state == State::Closed {
             return Err(CoreError::SessionClosed);
+        }
+        // Recorded before the UI queue: an overload closes the session right there,
+        // and the chunk that caused it is the one worth keeping.
+        if self.state == State::AgentOwned && scope.public_allowed && scope.epoch == self.epoch {
+            if let (Some(recorder), Some(owner)) = (&mut self.recorder, self.recording) {
+                recorder.output(owner, self.controls.columns(), bytes);
+            }
         }
         let origin = (scope.epoch == self.epoch
             && scope.control_allowed
@@ -125,7 +135,9 @@ impl Session {
         id: RequestId,
     ) -> Result<InputResult, CoreError> {
         self.authorize(principal, epoch)?;
-        self.inputs.cancel(id)
+        let result = self.inputs.cancel(id);
+        self.record_inputs();
+        result
     }
     pub(crate) fn authorize(&self, principal: Principal, epoch: SafeInt) -> Result<(), CoreError> {
         if let Principal::Agent(c) = principal {
@@ -162,6 +174,7 @@ impl Session {
     }
     pub fn finish_write(&mut self, id: SafeInt, result: WriteResult) -> Result<(), CoreError> {
         self.inputs.finish(id, result)?;
+        self.record_inputs();
         self.finish_transition();
         Ok(())
     }
@@ -189,6 +202,26 @@ impl Session {
             queries: crate::queries::Queries::new(),
             clock: Duration::ZERO,
             intervention: None,
+            recorder: None,
+            recording: None,
+        }
+    }
+    pub(crate) fn record_with(&mut self, recorder: Box<dyn SessionRecorder>) {
+        self.recorder = Some(recorder);
+        self.inputs.track_settled();
+    }
+    fn record_inputs(&mut self) {
+        let settled = self.inputs.take_settled();
+        if let (Some(recorder), Some(owner)) = (&mut self.recorder, self.recording) {
+            for input in settled {
+                recorder.input(owner, input.id, &input.payload, input.outcome);
+            }
+        }
+    }
+    fn record_end(&mut self, end: ControlEnd) {
+        self.record_inputs();
+        if let (Some(recorder), Some(owner)) = (&mut self.recorder, self.recording.take()) {
+            recorder.ended(owner, end);
         }
     }
     pub fn id(&self) -> SessionId {
@@ -246,6 +279,7 @@ impl Session {
         self.public = None;
         self.controls.invalidate_replies();
         self.inputs.begin_epoch();
+        self.record_inputs();
         self.deadline = now.checked_add(limits::TRANSITION_TIMEOUT);
         if self.deadline.is_none() {
             self.close(CloseReason::CounterExhausted);
@@ -263,8 +297,15 @@ impl Session {
                 self.state = State::AgentOwned;
                 self.stream = self.pending_stream.take();
                 self.public = Some(PublicOutput::new(limits::PUBLIC_UNITS).unwrap());
+                self.recording = self.assigned;
+                if let (Some(recorder), Some(owner)) = (&mut self.recorder, self.recording) {
+                    recorder.started(owner);
+                }
             }
-            State::Reclaiming => self.state = State::UserOwned,
+            State::Reclaiming => {
+                self.state = State::UserOwned;
+                self.record_end(ControlEnd::Reclaimed);
+            }
             _ => return,
         }
         self.inputs.clear();
@@ -305,6 +346,7 @@ impl Session {
         self.stream = None;
         self.close_reason = Some(reason);
         self.inputs.clear();
+        self.record_end(ControlEnd::Closed(reason));
         self.deadline = None;
         self.pending_stream = None;
         self.public = None;

@@ -13,6 +13,8 @@ pub use view::*;
 pub mod limits;
 mod runtime;
 pub use runtime::{IoFuture, Runtime, SessionHandle, Transport};
+mod recorder;
+pub use recorder::*;
 mod registry;
 mod types;
 pub use registry::Registry;

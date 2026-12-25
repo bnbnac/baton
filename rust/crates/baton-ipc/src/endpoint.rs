@@ -7,7 +7,7 @@ pub mod diagnostics;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{EndpointLease, load_endpoint, prepare_endpoint_dir};
+pub use windows::{EndpointLease, load_endpoint, prepare_endpoint_dir, prepare_private_dir};
 pub fn default_endpoint_dir() -> Result<std::path::PathBuf, WireError> {
     #[cfg(windows)]
     {
