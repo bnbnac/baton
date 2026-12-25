@@ -1,4 +1,4 @@
-use crate::dto::*;
+use crate::{agent_log::*, dto::*};
 use baton_core::*;
 use baton_ssh::{
     AttemptId, AuthMailbox, AuthMethod, AuthUi, CancellationToken, ConnectRequest, ConnectedSsh,
@@ -6,6 +6,7 @@ use baton_ssh::{
 };
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 use tokio::{task::JoinHandle, time::Instant};
@@ -68,6 +69,13 @@ pub struct AppService {
     pub(crate) state: Mutex<AppState>,
     pub(crate) sink: Arc<dyn EventSink>,
     connector: Arc<dyn Connector>,
+    pub(crate) log: Option<Log>,
+}
+pub(crate) struct Log {
+    pub agent: Arc<AgentLog>,
+    base: PathBuf,
+    // Keeps the saved setting and the running state in the same order.
+    saving: Mutex<()>,
 }
 pub(crate) fn core_error(e: CoreError) -> AppError {
     AppError::new(&format!("{e:?}"))
@@ -82,6 +90,22 @@ pub(crate) fn state_name(state: State) -> String {
         State::Closed => "closed",
     }
     .into()
+}
+const LOG_DIR: &str = "logs";
+impl LogHost for AppService {
+    fn owner_name(&self, owner: ConnectionId) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state.connection_names.get(&Id(owner.as_u128())).cloned()
+    }
+    fn log_status(&self, status: LogStatus) {
+        // A screen that is not connected yet gets the status when it starts.
+        if self.state.lock().unwrap().frontend_started {
+            let _ = self.send(UiEvent::AgentLog {
+                enabled: status.enabled,
+                failed: status.failed,
+            });
+        }
+    }
 }
 impl AppService {
     pub async fn ack(&self, r: AckRequest) -> Result<(), AppError> {
@@ -161,7 +185,73 @@ impl AppService {
         sink: Arc<dyn EventSink>,
         registry: Registry,
     ) -> Arc<Self> {
+        Self::assemble(connector, sink, registry, None)
+    }
+    /// Like `with_connector`, and keeps agent logs and the setting for them
+    /// under `base`.
+    pub fn with_agent_log(
+        connector: Arc<dyn Connector>,
+        sink: Arc<dyn EventSink>,
+        base: PathBuf,
+    ) -> Arc<Self> {
+        let store = DirStore::new(base.join(LOG_DIR));
+        Self::with_log_store(connector, sink, base, Box::new(store))
+    }
+    pub(crate) fn with_log_store(
+        connector: Arc<dyn Connector>,
+        sink: Arc<dyn EventSink>,
+        base: PathBuf,
+        store: Box<dyn LogStore>,
+    ) -> Arc<Self> {
+        let enabled = crate::settings::load(&base);
+        let agent = AgentLog::start(store, Box::new(LocalTime::now), enabled);
+        let mut registry = Registry::new(AppId::from_u128(
+            crate::ids::fresh().expect("OS entropy required").0,
+        ));
+        registry.set_recorder(agent.clone());
+        let log = Log {
+            agent: agent.clone(),
+            base,
+            saving: Mutex::new(()),
+        };
+        let app = Self::assemble(connector, sink, registry, Some(log));
+        let host = Arc::downgrade(&app);
+        agent.set_host(host);
+        app
+    }
+    /// Saves the setting, then applies it; a failed save changes nothing.
+    pub fn set_agent_log(&self, enabled: bool) -> Result<(), AppError> {
+        let unavailable = || AppError::new("agent_log_unavailable");
+        let log = self.log.as_ref().ok_or_else(unavailable)?;
+        let _order = log.saving.lock().unwrap();
+        crate::settings::save(&log.base, enabled)
+            .map_err(|_| AppError::new("agent_log_setting_not_saved"))?;
+        if log.agent.set_enabled(enabled) {
+            Ok(())
+        } else {
+            Err(unavailable())
+        }
+    }
+    /// The log folder, created if needed and private to the current user.
+    pub fn log_dir(&self) -> Result<PathBuf, AppError> {
+        let unavailable = || AppError::new("agent_log_unavailable");
+        let dir = self
+            .log
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .base
+            .join(LOG_DIR);
+        prepare(&dir).map_err(|_| AppError::new("log_folder_unavailable"))?;
+        Ok(dir)
+    }
+    fn assemble(
+        connector: Arc<dyn Connector>,
+        sink: Arc<dyn EventSink>,
+        registry: Registry,
+        log: Option<Log>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            log,
             runtime: Arc::new(Runtime::spawn(registry)),
             state: Mutex::new(AppState {
                 entries: BTreeMap::new(),
@@ -215,6 +305,17 @@ impl AppService {
                 return Err(AppError::new("capacity"));
             }
             self.runtime.reserve_session(session).map_err(core_error)?;
+            if let Some(log) = &self.log {
+                log.agent.register(
+                    session,
+                    ShellMeta {
+                        label: r.label.clone(),
+                        host: r.host.clone(),
+                        port: r.port,
+                        username: r.username.clone(),
+                    },
+                );
+            }
             let request = ConnectRequest {
                 session,
                 attempt_id: AttemptId(attempt.0),
@@ -362,6 +463,9 @@ impl AppService {
                 .forget_closed(SessionId::from_u128(id.0))
                 .map_err(core_error)?;
             state.entries.remove(&id);
+        }
+        if let Some(log) = &self.log {
+            log.agent.forget(SessionId::from_u128(id.0));
         }
         self.publish();
         Ok(())

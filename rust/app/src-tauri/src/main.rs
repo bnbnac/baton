@@ -48,10 +48,18 @@ fn main() {
     let app = tauri::Builder::default()
         .setup(|app| {
             let pipe = Arc::new(Pipe(Mutex::new(None)));
+            #[cfg(not(windows))]
             let service = AppService::with_connector(Arc::new(RealConnector), pipe.clone());
             #[cfg(windows)]
+            let base = std::env::var_os("LOCALAPPDATA").ok_or("local_app_data_unavailable")?;
+            #[cfg(windows)]
+            let service = AppService::with_agent_log(
+                Arc::new(RealConnector),
+                pipe.clone(),
+                std::path::Path::new(&base).join("Baton"),
+            );
+            #[cfg(windows)]
             {
-                let base = std::env::var_os("LOCALAPPDATA").ok_or("local_app_data_unavailable")?;
                 let dir = baton_ipc::endpoint::prepare_endpoint_dir(std::path::Path::new(&base))
                     .map_err(|_| "ipc_directory_unavailable")?;
                 let server = tauri::async_runtime::block_on(service.start_agent_server(&dir))
@@ -94,7 +102,9 @@ fn main() {
             terminal_reply,
             resize_terminal,
             frontend_pong,
-            restart_app
+            restart_app,
+            set_agent_log,
+            open_log_folder
         ])
         .build(tauri::generate_context!())
         .expect("Baton startup failed");

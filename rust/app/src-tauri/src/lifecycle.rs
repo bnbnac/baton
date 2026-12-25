@@ -2,6 +2,7 @@ use crate::{app::*, dto::*};
 use baton_core::{CloseReason, SessionId};
 use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
+const LOG_WAIT: Duration = Duration::from_secs(2);
 impl AppService {
     pub(crate) fn stop(&self, reason: CloseReason) {
         let mut state = self.state.lock().unwrap();
@@ -36,6 +37,11 @@ impl AppService {
             }
         };
         tokio::join!(self.runtime.shutdown(), drain);
+        // Every shell has ended by now, so the last records are already queued.
+        if let Some(log) = &self.log {
+            let agent = log.agent.clone();
+            let _ = tokio::task::spawn_blocking(move || agent.finish(LOG_WAIT)).await;
+        }
     }
     pub fn start_frontend(self: &Arc<Self>) -> Result<(), AppError> {
         {
@@ -60,6 +66,9 @@ impl AppService {
         });
         self.publish();
         self.publish_connections();
+        if let Some(log) = &self.log {
+            log.agent.notify();
+        }
         Ok(())
     }
     pub fn heartbeat(&self) -> Result<(), AppError> {

@@ -503,10 +503,36 @@ pub fn prepare_endpoint_dir(local_app_data: &Path) -> Result<PathBuf, WireError>
     let _dir_handle = security.directory(&dir)?;
     Ok(dir)
 }
+/// Creates `path` readable by the current user only, or checks that it already
+/// is. Its parent must exist and keeps its own permissions.
+pub fn prepare_private_dir(path: &Path) -> Result<(), WireError> {
+    Security::current()?.directory(path).map(drop)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use diagnostics::take_startup_failure;
+    #[test]
+    fn private_dir_is_reusable_and_rejects_open_folders_and_links() {
+        let root = test_dir().join("private-dir");
+        std::fs::create_dir_all(&root).unwrap();
+        let private = root.join("logs");
+        prepare_private_dir(&private).unwrap();
+        std::fs::write(private.join("a.log"), b"x").unwrap();
+        prepare_private_dir(&private).unwrap();
+        let open = root.join("open");
+        std::fs::create_dir(&open).unwrap();
+        assert!(prepare_private_dir(&open).is_err());
+        let link = root.join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &private])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert!(prepare_private_dir(&link).is_err());
+        std::fs::remove_dir(&link).unwrap();
+    }
     #[tokio::test]
     async fn startup_diagnostics_capture_entropy_failure_before_publication() {
         let dir = test_dir();

@@ -88,6 +88,9 @@ impl Controls {
     pub fn active(&self) -> bool {
         self.active.is_some()
     }
+    pub fn columns(&self) -> u16 {
+        self.last_sent.columns
+    }
     pub fn invalidate_replies(&mut self) {
         self.replies.clear();
     }

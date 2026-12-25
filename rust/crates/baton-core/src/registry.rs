@@ -1,5 +1,6 @@
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub struct Registry {
@@ -9,6 +10,7 @@ pub struct Registry {
     touched: BTreeMap<ConnectionId, u64>,
     clock: u64,
     pub(crate) sessions: BTreeMap<SessionId, Session>,
+    recorder: Option<Arc<dyn Recorder>>,
 }
 impl Registry {
     pub(crate) fn connection_ids(&self) -> Vec<ConnectionId> {
@@ -21,7 +23,12 @@ impl Registry {
             touched: BTreeMap::new(),
             clock: 0,
             sessions: BTreeMap::new(),
+            recorder: None,
         }
+    }
+    /// Applies to sessions inserted afterwards.
+    pub fn set_recorder(&mut self, recorder: Arc<dyn Recorder>) {
+        self.recorder = Some(recorder);
     }
     pub fn app(&self) -> AppId {
         self.app
@@ -72,12 +79,15 @@ impl Registry {
     pub fn has_connection(&self, id: ConnectionId) -> bool {
         self.connections.contains(&id)
     }
-    pub fn insert_session(&mut self, session: Session) -> Result<(), CoreError> {
+    pub fn insert_session(&mut self, mut session: Session) -> Result<(), CoreError> {
         if self.sessions.contains_key(&session.id()) {
             return Err(CoreError::DuplicateId);
         }
         if self.sessions.len() >= limits::SESSIONS {
             return Err(CoreError::Capacity);
+        }
+        if let Some(recorder) = &self.recorder {
+            session.record_with(recorder.session(session.id()));
         }
         self.sessions.insert(session.id(), session);
         Ok(())

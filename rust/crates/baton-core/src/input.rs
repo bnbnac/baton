@@ -22,6 +22,13 @@ pub(crate) struct Inputs {
     active: Option<Active>,
     last_user: SafeInt,
     pub(crate) sequence: SafeInt,
+    // Agent requests whose outcome became final; `None` unless a recorder wants them.
+    settled: Option<Vec<SettledInput>>,
+}
+pub(crate) struct SettledInput {
+    pub id: RequestId,
+    pub payload: Vec<u8>,
+    pub outcome: InputOutcome,
 }
 impl Inputs {
     pub(crate) fn next_request(&self) -> Option<RequestId> {
@@ -37,6 +44,24 @@ impl Inputs {
             active: None,
             last_user: SafeInt::new(0).unwrap(),
             sequence: SafeInt::new(0).unwrap(),
+            settled: None,
+        }
+    }
+    pub(crate) fn track_settled(&mut self) {
+        self.settled = Some(Vec::new());
+    }
+    pub(crate) fn take_settled(&mut self) -> Vec<SettledInput> {
+        self.settled.as_mut().map_or_else(Vec::new, std::mem::take)
+    }
+    fn settle(&mut self, id: InputId, outcome: InputOutcome) {
+        if let (Some(settled), InputId::Request(request), Some(entry)) =
+            (&mut self.settled, id, self.entries.get(&id))
+        {
+            settled.push(SettledInput {
+                id: request,
+                payload: entry.payload.clone(),
+                outcome,
+            });
         }
     }
     pub fn submit(&mut self, id: RequestId, payload: Vec<u8>) -> Result<InputResult, CoreError> {
@@ -102,6 +127,8 @@ impl Inputs {
         if entry.result == InputResult::Pending {
             self.queued.retain(|queued| *queued != id);
             entry.result = InputResult::InputInvalidated;
+            self.settle(id, InputOutcome::NotSent);
+            return Ok(InputResult::InputInvalidated);
         }
         Ok(entry.result)
     }
@@ -163,6 +190,13 @@ impl Inputs {
                     WriteResult::Delivered => InputResult::Delivered,
                     WriteResult::Uncertain => InputResult::Uncertain,
                 };
+                self.settle(
+                    active.request,
+                    match result {
+                        WriteResult::Delivered => InputOutcome::Delivered,
+                        WriteResult::Uncertain => InputOutcome::Uncertain,
+                    },
+                );
             }
         }
         self.active = None;
@@ -176,8 +210,9 @@ impl Inputs {
         Ok(self.sequence)
     }
     fn invalidate_queued(&mut self) {
-        for id in self.queued.drain(..) {
+        while let Some(id) = self.queued.pop_front() {
             self.entries.get_mut(&id).unwrap().result = InputResult::InputInvalidated;
+            self.settle(id, InputOutcome::NotSent);
         }
     }
     pub fn begin_epoch(&mut self) {
@@ -186,7 +221,12 @@ impl Inputs {
             .retain(|id, _| self.active.is_some_and(|a| a.request == *id));
     }
     pub fn clear(&mut self) {
-        self.queued.clear();
+        if let Some(active) = self.active {
+            self.settle(active.request, InputOutcome::UncertainClosed);
+        }
+        while let Some(id) = self.queued.pop_front() {
+            self.settle(id, InputOutcome::NotSent);
+        }
         self.entries.clear();
         self.active = None;
     }

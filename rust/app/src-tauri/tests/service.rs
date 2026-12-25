@@ -149,7 +149,9 @@ fn product_commands_have_no_agent_execution_or_file_access_entry() {
             "terminal_reply",
             "resize_terminal",
             "frontend_pong",
-            "restart_app"
+            "restart_app",
+            "set_agent_log",
+            "open_log_folder"
         ]
     );
 }

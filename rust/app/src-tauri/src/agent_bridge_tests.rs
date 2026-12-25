@@ -9,15 +9,15 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-struct Sink;
+pub(crate) struct Sink;
 impl EventSink for Sink {
     fn emit(&self, _: UiEvent) -> Result<(), AppError> {
         Ok(())
     }
 }
 #[derive(Default)]
-struct Writes(
-    Mutex<Vec<Vec<u8>>>,
+pub(crate) struct Writes(
+    pub Mutex<Vec<Vec<u8>>>,
     std::sync::atomic::AtomicBool,
     tokio::sync::Notify,
     tokio::sync::Notify,
@@ -49,7 +49,7 @@ impl ReadyConnection for Ready {
             .map_err(|_| baton_ssh::SshError::Cancelled)
     }
 }
-struct ConnectorFixture(Arc<Writes>);
+pub(crate) struct ConnectorFixture(pub Arc<Writes>);
 impl Connector for ConnectorFixture {
     fn connect(
         &self,
@@ -73,7 +73,7 @@ fn folder() -> std::path::PathBuf {
             .to_string(),
     )
 }
-async fn session(app: &Arc<AppService>, label: &str) -> (Id, baton_core::SessionHandle) {
+pub(crate) async fn session(app: &Arc<AppService>, label: &str) -> (Id, baton_core::SessionHandle) {
     let info = app
         .connect(ConnectionRequest {
             label: label.into(),

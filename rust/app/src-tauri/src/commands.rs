@@ -189,3 +189,27 @@ pub fn frontend_pong(
     local(&window)?;
     state.service.pong(request.id)
 }
+#[tauri::command]
+pub async fn set_agent_log(
+    window: WebviewWindow,
+    state: State<'_, Managed>,
+    request: AgentLogRequest,
+) -> Result<(), AppError> {
+    local(&window)?;
+    state.service.set_agent_log(request.enabled)
+}
+#[tauri::command]
+pub async fn open_log_folder(
+    window: WebviewWindow,
+    state: State<'_, Managed>,
+) -> Result<(), AppError> {
+    local(&window)?;
+    let dir = state.service.log_dir()?;
+    let failed = || AppError::new("log_folder_unavailable");
+    let windows = std::env::var_os("SystemRoot").ok_or_else(failed)?;
+    std::process::Command::new(std::path::Path::new(&windows).join("explorer.exe"))
+        .arg(dir)
+        .spawn()
+        .map(drop)
+        .map_err(|_| failed())
+}

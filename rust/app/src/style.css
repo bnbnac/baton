@@ -11,3 +11,8 @@
  .fatal { margin:16px 28px; padding:16px; border:1px solid #efae99; border-radius:8px; background:#2b1f1b; }
  .fatal p { margin:8px 0 12px; }
  .fatal[hidden] { display:none; }
+ .agent-log { display:grid; gap:8px; margin-top:28px; padding-top:18px; border-top:1px solid #354139; }
+ .agent-log label { display:flex; align-items:center; gap:8px; font-size:13px; }
+ .agent-log input { width:auto; }
+ .log-state { margin:6px 0 0; font-size:13px; color:#d7ac53; }
+ .log-state:empty { display:none; }
